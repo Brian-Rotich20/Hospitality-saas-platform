@@ -1,14 +1,14 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { guards } from '../../app/policies.js';
-import { idParams, ok } from '../../app/http.js';
+import { idParams, imageUrl, ok } from '../../app/http.js';
 import { categoriesService } from './categories.service.js';
 
 const createBody = z.object({
   name: z.string().trim().min(2).max(100),
   slug: z.string().min(2).max(100).regex(/^[a-z0-9-]+$/, 'Slug must be lowercase letters, numbers and hyphens').optional(),
   icon: z.string().max(50).optional(),
-  imageUrl: z.string().url().max(500).optional(),
+  imageUrl: imageUrl.optional(),
   parentId: z.string().uuid().optional(),
 });
 const updateBody = createBody.partial().extend({ parentId: z.string().uuid().nullable().optional() });

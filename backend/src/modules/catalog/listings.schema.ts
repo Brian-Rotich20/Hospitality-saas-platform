@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { imageUrl } from '../../app/http.js';
 
 const locationSchema = z.object({
   county: z.string().trim().min(2, 'County is required').max(100),
@@ -21,12 +22,12 @@ export const createListingSchema = z.object({
   minPrice: amount.optional(),
   maxPrice: amount.optional(),
   currency: z.literal('KES').default('KES'),
-  photos: z.array(z.string().url().max(500)).max(20).default([]),
-  coverPhoto: z.string().url().max(500).optional(),
+  photos: z.array(imageUrl).max(20).default([]),
+  coverPhoto: imageUrl.optional(),
 });
 
 export const updateListingSchema = createListingSchema.partial().extend({
-  photos: z.array(z.string().url().max(500)).max(20).optional(),
+  photos: z.array(imageUrl).max(20).optional(),
   currency: z.literal('KES').optional(),
 });
 

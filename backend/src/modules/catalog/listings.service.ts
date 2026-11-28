@@ -39,6 +39,21 @@ function present<T extends { rating: string | null }>(row: T): Omit<T, 'rating'>
   return { ...row, rating: row.rating === null ? null : Number(row.rating) };
 }
 
+/**
+ * Search words from free text: lower-cased, keeping only letters, digits, & and - (so LIKE
+ * wildcards such as % and _ never reach the query), stop words dropped, at most six words.
+ */
+const STOP_WORDS = new Set(['and', 'or', 'the', 'of', 'in', 'at', 'to', 'for', 'a', 'an', 'on', 'with', 'by']);
+
+export function searchWords(input: string | undefined): string[] {
+  if (!input) return [];
+  // Split on anything that is not a letter, digit, & or -, so symbols separate words instead of
+  // gluing them together ("'1'='1" is two 1-character words, not "11").
+  const words = input.toLowerCase().split(/[^\p{L}\p{N}&-]+/u)
+    .filter((w) => w.length >= 2 && /[\p{L}\p{N}]/u.test(w) && !STOP_WORDS.has(w));
+  return [...new Set(words)].slice(0, 6);
+}
+
 function slugify(title: string): string {
   const base = title.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80) || 'listing';
   return `${base}-${Date.now().toString(36)}`;
@@ -200,9 +215,15 @@ export const listingsService = {
     if (f.area) conds.push(sql`l.location->>'area' ILIKE ${`%${f.area}%`}`);
     if (f.minPrice != null) conds.push(sql`coalesce(l.price, l.max_price) >= ${f.minPrice}`);
     if (f.maxPrice != null) conds.push(sql`coalesce(l.price, l.min_price) <= ${f.maxPrice}`);
-    if (f.search) {
-      const term = `%${f.search}%`;
-      conds.push(sql`(l.title ILIKE ${term} OR l.description ILIKE ${term} OR l.location->>'county' ILIKE ${term} OR l.location->>'area' ILIKE ${term})`);
+    // Every word must appear somewhere: title, description, place, category or business name.
+    // "garden hall karen" matches a Karen garden hall even though the phrase never occurs.
+    const words = searchWords(f.search);
+    // Text with nothing searchable in it (only symbols or stop words) matches nothing.
+    if (f.search?.trim() && words.length === 0) conds.push(sql`false`);
+    for (const word of words) {
+      const term = `%${word}%`;
+      conds.push(sql`(l.title ILIKE ${term} OR l.description ILIKE ${term} OR l.location->>'county' ILIKE ${term}
+        OR l.location->>'area' ILIKE ${term} OR c.name ILIKE ${term} OR v.business_name ILIKE ${term})`);
     }
     if (f.vendorId) conds.push(sql`l.vendor_id = ${f.vendorId}`);
     const where = sql.join(conds, sql` AND `);
