@@ -9,6 +9,12 @@ export const pagination = z.object({
   offset: z.coerce.number().int().min(0).max(10_000).default(0),
 });
 
+/**
+ * An image URL stored and shown to other people (logos, photos, listing pictures): HTTPS
+ * only, so pages never load mixed content or javascript:/data: URLs from user input.
+ */
+export const imageUrl = z.string().max(500).url().refine((u) => u.startsWith('https://'), 'Image URLs must start with https://');
+
 export const calendarDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD');
 
 export const idempotencyHeaders = z.object({

@@ -1,7 +1,7 @@
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { guards, requireUser, requireVendorCtx } from '../../app/policies.js';
-import { ok, pagination } from '../../app/http.js';
+import { imageUrl, ok, pagination } from '../../app/http.js';
 import { vendorsService, ownerView, profileCompleteness } from './service.js';
 import { vendorsRepo } from './repo.js';
 import { ForbiddenError } from '../../app/errors.js';
@@ -13,7 +13,7 @@ export const kenyanPhone = z.string().regex(/^(\+254|0)[17]\d{8}$/, 'Invalid Ken
 // stored as E.164 (+2547…); null or "" clears a contact field. Unknown fields are ignored.
 const profileBody = z.object({
   businessName: z.string().trim().min(3).max(255).optional(),
-  logo: z.string().url().max(500).optional(),
+  logo: imageUrl.optional(),
   businessEmail: contactEmail.optional(),
   phoneNumber: contactPhone.optional(),
   whatsappNumber: contactPhone.optional(),

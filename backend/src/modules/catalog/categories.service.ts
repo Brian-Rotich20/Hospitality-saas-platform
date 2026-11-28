@@ -4,6 +4,7 @@ import { categories } from '../../platform/database/schema/categories.js';
 import { listings } from '../../platform/database/schema/listings.js';
 import { cache } from '../../platform/cache/redis.js';
 import { ConflictError, NotFoundError, ValidationError } from '../../app/errors.js';
+import { vendorEntitledSql } from '../subscriptions/service.js';
 
 export type CategoryRow = typeof categories.$inferSelect;
 type Tree = CategoryRow & { children: Tree[] };
@@ -20,29 +21,72 @@ async function cached<T>(suffix: string, ttl: number, load: () => Promise<T>): P
   return value;
 }
 
+/**
+ * Publicly visible listings per category, including every subcategory below it. Uses the
+ * same visibility rule as the catalogue (listing active, vendor approved and entitled).
+ * Cached against the catalogue version, which every listing/vendor/subscription change bumps,
+ * with a short TTL as a backstop.
+ */
+async function publicCounts(): Promise<Record<string, number>> {
+  const k = `catalog:${await cache.version('catalog')}:category-counts`;
+  const hit = await cache.get<Record<string, number>>(k);
+  if (hit) return hit;
+  const [direct, all] = await Promise.all([
+    db.execute(sql`
+      SELECT l.category_id AS id, count(*)::int AS n
+      FROM listings l JOIN vendors v ON v.id = l.vendor_id
+      WHERE l.status = 'active' AND v.status = 'approved' AND ${vendorEntitledSql('v.id')}
+      GROUP BY l.category_id`),
+    db.query.categories.findMany({ columns: { id: true, parentId: true } }),
+  ]);
+  const own = new Map<string, number>();
+  for (const r of direct as unknown as { id: string | null; n: number }[]) if (r.id) own.set(r.id, Number(r.n));
+  const parentOf = new Map(all.map((c) => [c.id, c.parentId]));
+  const totals: Record<string, number> = Object.fromEntries(all.map((c) => [c.id, 0]));
+  // Add each category's own count to itself and every ancestor (guarding against cycles).
+  for (const [id, n] of own) {
+    const seen = new Set<string>();
+    for (let cur: string | null | undefined = id; cur && !seen.has(cur); cur = parentOf.get(cur)) {
+      seen.add(cur);
+      if (cur in totals) totals[cur] = (totals[cur] ?? 0) + n;
+    }
+  }
+  await cache.set(k, totals, 300);
+  return totals;
+}
+
+function withCounts<T extends { id: string; children?: unknown[] }>(rows: T[], counts: Record<string, number>): (T & { listingCount: number })[] {
+  return rows.map((r) => ({
+    ...r,
+    listingCount: counts[r.id] ?? 0,
+    ...(Array.isArray(r.children) ? { children: withCounts(r.children as T[], counts) } : {}),
+  }));
+}
+
 async function invalidate() {
   await cache.bump('categories');
   await cache.bump('catalog');
 }
 
 export const categoriesService = {
-  topLevel: () => cached('top', 3600, () => db.query.categories.findMany({ where: isNull(categories.parentId), orderBy: [asc(categories.name)] })),
+  /** Top-level categories with `listingCount` (public listings, subcategories included). */
+  async topLevel() {
+    const [rows, counts] = await Promise.all([
+      cached('top', 3600, () => db.query.categories.findMany({ where: isNull(categories.parentId), orderBy: [asc(categories.name)] })),
+      publicCounts(),
+    ]);
+    return withCounts(rows, counts);
+  },
 
-  tree: () => cached('tree', 3600, async () => {
-    const all = await db.query.categories.findMany({ orderBy: [asc(categories.name)] });
-    const byId = new Map<string, Tree>(all.map((c) => [c.id, { ...c, children: [] }]));
-    const roots: Tree[] = [];
-    for (const c of all) {
-      const node = byId.get(c.id)!;
-      const parent = c.parentId ? byId.get(c.parentId) : undefined;
-      if (parent) parent.children.push(node);
-      else roots.push(node);
-    }
-    return roots;
-  }),
+  async tree() {
+    const [roots, counts] = await Promise.all([treeRows(), publicCounts()]);
+    return withCounts(roots, counts);
+  },
 
-  children: (parentId: string) => cached(`children:${parentId}`, 3600, () =>
-    db.query.categories.findMany({ where: eq(categories.parentId, parentId), orderBy: [asc(categories.name)] })),
+  async children(parentId: string) {
+    const [rows, counts] = await Promise.all([childRows(parentId), publicCounts()]);
+    return withCounts(rows, counts);
+  },
 
   async byId(id: string) {
     const row = await db.query.categories.findFirst({ where: eq(categories.id, id), with: { children: true } });
@@ -106,3 +150,20 @@ export const categoriesService = {
     await invalidate();
   },
 };
+
+/** Category tree (no counts), cached until categories change. */
+const treeRows = () => cached('tree', 3600, async () => {
+  const all = await db.query.categories.findMany({ orderBy: [asc(categories.name)] });
+  const byId = new Map<string, Tree>(all.map((c) => [c.id, { ...c, children: [] }]));
+  const roots: Tree[] = [];
+  for (const c of all) {
+    const node = byId.get(c.id)!;
+    const parent = c.parentId ? byId.get(c.parentId) : undefined;
+    if (parent) parent.children.push(node);
+    else roots.push(node);
+  }
+  return roots;
+});
+
+const childRows = (parentId: string) => cached(`children:${parentId}`, 3600, () =>
+  db.query.categories.findMany({ where: eq(categories.parentId, parentId), orderBy: [asc(categories.name)] }));

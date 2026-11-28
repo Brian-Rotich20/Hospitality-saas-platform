@@ -3,7 +3,8 @@
 //   subscription status (billing): see modules/subscriptions
 // Onboarding is instant and self-service: no admin approval step.
 import { eq } from 'drizzle-orm';
-import { withTransaction } from '../../platform/database/client.js';
+import { db, withTransaction, type Db } from '../../platform/database/client.js';
+import { vendors } from '../../platform/database/schema/vendors.js';
 import { users } from '../../platform/database/schema/users.js';
 import { cache } from '../../platform/cache/redis.js';
 import { vendorsRepo, publicVendorColumns, type VendorRow } from './repo.js';
@@ -49,7 +50,7 @@ export const vendorsService = {
    */
   async onboard(userId: string, input: { businessName?: string | undefined; phoneNumber?: string | null | undefined }, requestId?: string) {
     return withTransaction(async (tx) => {
-      const [user] = await tx.select({ id: users.id, role: users.role, fullName: users.fullName, phone: users.phone })
+      const [user] = await tx.select({ id: users.id, role: users.role, fullName: users.fullName, phone: users.phone, avatarUrl: users.avatarUrl })
         .from(users).where(eq(users.id, userId)).for('update');
       if (!user) throw new NotFoundError('User');
       const existing = await vendorsRepo.findByUserId(userId, tx);
@@ -60,6 +61,8 @@ export const vendorsService = {
       const now = new Date();
       const vendor = await vendorsRepo.insert({
         userId, businessName, slug: slugify(businessName), phoneNumber: input.phoneNumber ?? user.phone,
+        // One image per vendor: an existing profile photo starts out as the business logo.
+        logo: user.avatarUrl,
         status: 'approved', verified: false, onboardedAt: now,
       }, tx);
       await tx.update(users).set({ role: 'vendor', vendorId: vendor.id, updatedAt: now }).where(eq(users.id, userId));
@@ -79,17 +82,36 @@ export const vendorsService = {
     businessEmail?: string | null | undefined; phoneNumber?: string | null | undefined; whatsappNumber?: string | null | undefined;
   }) {
     // Slugs are stable: renaming a business must not break shared links.
-    const updated = await vendorsRepo.update(vendor.id, {
-      ...(input.businessName !== undefined && { businessName: input.businessName }),
-      ...(input.logo !== undefined && { logo: input.logo }),
-      ...(input.businessEmail !== undefined && { businessEmail: input.businessEmail }),
-      ...(input.phoneNumber !== undefined && { phoneNumber: input.phoneNumber }),
-      ...(input.whatsappNumber !== undefined && { whatsappNumber: input.whatsappNumber }),
+    // A vendor has one image: the logo is also the account's profile photo, so both change together.
+    const updated = await withTransaction(async (tx) => {
+      const row = await vendorsRepo.update(vendor.id, {
+        ...(input.businessName !== undefined && { businessName: input.businessName }),
+        ...(input.logo !== undefined && { logo: input.logo }),
+        ...(input.businessEmail !== undefined && { businessEmail: input.businessEmail }),
+        ...(input.phoneNumber !== undefined && { phoneNumber: input.phoneNumber }),
+        ...(input.whatsappNumber !== undefined && { whatsappNumber: input.whatsappNumber }),
+      }, tx);
+      if (input.logo !== undefined) {
+        await tx.update(users).set({ avatarUrl: input.logo, updatedAt: new Date() }).where(eq(users.id, vendor.userId));
+      }
+      return row;
     });
     await cache.del(publicKey(vendor.id));
     await cache.bump('catalog');
     if (!updated) throw new NotFoundError('Vendor');
     return updated;
+  },
+
+  /**
+   * The account photo changed (PATCH /users/me): if the user is a vendor, it becomes the
+   * business logo too, so customers and the vendor always see the same image.
+   */
+  async syncLogoFromAvatar(userId: string, avatarUrl: string, tx: Db = db) {
+    const [row] = await tx.update(vendors).set({ logo: avatarUrl, updatedAt: new Date() })
+      .where(eq(vendors.userId, userId)).returning({ id: vendors.id });
+    if (!row) return;
+    await cache.del(publicKey(row.id));
+    await cache.bump('catalog');
   },
 
   async setPayoutDetails(vendor: VendorRow, input: { payoutMethod: 'mpesa'; mpesaNumber: string } | { payoutMethod: 'bank'; bankAccountName: string; bankAccountNumber: string; bankName: string }) {
