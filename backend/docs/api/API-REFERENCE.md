@@ -116,7 +116,7 @@ Better Auth admin operations that would bypass LinkMart's rules are **disabled f
 | Method | Path | Guard | Request | Response `data` |
 | --- | --- | --- | --- | --- |
 | GET | `/me` | User | – | Profile incl. `role`, `verified`, `fullName`, `phone`, `avatarUrl` |
-| PATCH | `/me` | User | `{ fullName? (2–100), phone? (Kenyan: `+2547…`/`07…`/`01…`), avatarUrl? (URL) }` | Updated profile. Unknown fields (e.g. `role`) are ignored |
+| PATCH | `/me` | User | `{ fullName? (2–100), phone? (Kenyan: `+2547…`/`07…`/`01…`), avatarUrl? (https URL) }` | Updated profile. Unknown fields (e.g. `role`) are ignored. For a vendor, a new `avatarUrl` also becomes the business `logo` (one image per vendor) |
 | GET | `/me/saved` | Verified | – | Saved listings |
 | POST | `/me/saved/:listingId` | Verified | – | **Toggles**: `{ saved: true }` or `{ saved: false }`. 404 if the listing isn't active |
 | GET | `/me/saved/:listingId` | Verified | – | `{ saved: boolean }` |
@@ -127,9 +127,9 @@ Better Auth admin operations that would bypass LinkMart's rules are **disabled f
 ## 4. Vendors — `/api/vendors`
 | Method | Path | Guard | Request | Notes |
 | --- | --- | --- | --- | --- |
-| POST | `/become` | Verified | optional `{ businessName? (3–255), phoneNumber? }` | **Instant onboarding**: creates the vendor, switches the role to `vendor`, starts the one-month free trial. 201 created / 200 already a vendor. Admins: 403 `ADMIN_CANNOT_ONBOARD`. Rate limit 5/min |
+| POST | `/become` | Verified | optional `{ businessName? (3–255), phoneNumber? }` | **Instant onboarding**: creates the vendor, switches the role to `vendor`, starts the one-month free trial. An existing profile photo becomes the logo. 201 created / 200 already a vendor. Admins: 403 `ADMIN_CANNOT_ONBOARD`. Rate limit 5/min |
 | GET | `/me` | Vendor | – | Owner view (incl. `businessEmail`, `phoneNumber`, `whatsappNumber`) + `profileComplete`, `missing[]` (labels), `contactMissing[]` (API field names still needed to publish), `subscription` (entitlement) |
-| PUT | `/me` | Vendor | `{ businessName? (3–255), logo? (URL), businessEmail?, phoneNumber?, whatsappNumber? }` | The caller's own profile only. Contact fields: `null` or `""` clears; numbers accept Kenyan local (`0712 345 678`, `020 …`) or international (`+44 …`) formats and are stored as E.164 (`+254712345678`); email is lower-cased. 422 `VALIDATION_FAILED` with `details[].path` per field. Never changes the login email. Slug is stable across renames |
+| PUT | `/me` | Vendor | `{ businessName? (3–255), logo? (https URL), businessEmail?, phoneNumber?, whatsappNumber? }` | The caller's own profile only. A new `logo` is also stored as the account's `avatarUrl`, so `/users/me` and every avatar show the same image. Contact fields: `null` or `""` clears; numbers accept Kenyan local (`0712 345 678`, `020 …`) or international (`+44 …`) formats and are stored as E.164 (`+254712345678`); email is lower-cased. 422 `VALIDATION_FAILED` with `details[].path` per field. Never changes the login email. Slug is stable across renames |
 | POST | `/me/payout-details` | Vendor | `{ payoutMethod:'mpesa', mpesaNumber }` or `{ payoutMethod:'bank', bankAccountName, bankAccountNumber, bankName }` | Private to the vendor. **LinkMart makes no payouts** (decision D9 pending); consider hiding this in the UI |
 | GET | `/:vendorId` | Public | – | Public profile: `id, businessName, slug, logo, businessEmail, phoneNumber, whatsappNumber, verified, createdAt`. 404 if suspended or unentitled |
 
@@ -145,12 +145,12 @@ exposed. Numbers written before this change may still be stored in local format 
 ### Listings — `/api/listings`
 | Method | Path | Guard | Request | Notes |
 | --- | --- | --- | --- | --- |
-| GET | `/` | Public | query `categoryId, categorySlug, county, area, search (≤200), minPrice, maxPrice, vendorId, sortBy (price\|newest\|popular), limit, offset` | `data[]`, `total`, `count`. Only active listings of approved, entitled vendors |
+| GET | `/` | Public | query `categoryId, categorySlug, county, area, search (≤200), minPrice, maxPrice, vendorId, sortBy (price\|newest\|popular), limit, offset` | `data[]`, `total`, `count`. Only active listings of approved, entitled vendors. `search` matches **every word** (up to six; stop words such as *and*, *or*, *the* ignored) against title, description, area, county, category name and business name; text with no searchable words returns nothing |
 | GET | `/featured` | Public | – | Up to 10 |
 | GET | `/slug/:slug` | Public | – | |
 | GET | `/me` | Vendor | – | The vendor's own listings, all statuses |
 | GET | `/:id` | Public (owner sees drafts) | – | 404 for drafts, deleted listings, or hidden vendors (unless you are the owner) |
-| POST | `/` | Active vendor | `{ categoryId, title (5–255), description (20–5000), location: { county, area, country?, latitude?, longitude? }, pricingType: per_hour\|per_day\|per_person\|package\|contact, price?, minPrice?, maxPrice?, currency?: 'KES', photos?: URL[], coverPhoto?: URL }` | Created as a **draft** (201) |
+| POST | `/` | Active vendor | `{ categoryId, title (5–255), description (20–5000), location: { county, area, country?, latitude?, longitude? }, pricingType: per_hour\|per_day\|per_person\|package\|contact, price?, minPrice?, maxPrice?, currency?: 'KES', photos?: https URL[], coverPhoto?: https URL }` | Created as a **draft** (201). Image URLs must start with `https://` (422 otherwise) |
 | PUT | `/:id` | Active vendor (owner) | same fields, all optional | |
 | PATCH | `/:id/status` | Active vendor (owner) | `{ status: 'active' \| 'paused' }` | Publishing requires an entitled subscription (403 `SUBSCRIPTION_INACTIVE`) and a complete business contact on the vendor profile (422 `BUSINESS_CONTACT_REQUIRED`, `details.missing` lists `businessEmail` / `phoneNumber` / `whatsappNumber`). Pausing needs neither; listings already live are not affected |
 | DELETE | `/:id` | Vendor (owner) | – | Soft delete. 409 `LISTING_HAS_BOOKINGS` if open or upcoming bookings exist |
@@ -158,8 +158,8 @@ exposed. Numbers written before this change may still be stored in local format 
 ### Categories — `/api/categories`
 | Method | Path | Guard | Request |
 | --- | --- | --- | --- |
-| GET | `/`, `/tree`, `/slug/:slug`, `/:id`, `/:id/subcategories` | Public | – |
-| POST | `/` | Admin | `{ name (2–100), slug? (a-z0-9-), icon?, imageUrl?, parentId? }` (201; 409 `SLUG_TAKEN`) |
+| GET | `/`, `/tree`, `/slug/:slug`, `/:id`, `/:id/subcategories` | Public | – . `/`, `/tree` and `/:id/subcategories` include `listingCount` on every category: publicly visible listings in it **and its subcategories** (refreshed within a few minutes of a listing change) |
+| POST | `/` | Admin | `{ name (2–100), slug? (a-z0-9-), icon?, imageUrl? (https URL), parentId? }` (201; 409 `SLUG_TAKEN`) |
 | PUT | `/:id` | Admin | same, optional |
 | DELETE | `/:id` | Admin | 409 `CATEGORY_HAS_CHILDREN` / `CATEGORY_IN_USE` |
 

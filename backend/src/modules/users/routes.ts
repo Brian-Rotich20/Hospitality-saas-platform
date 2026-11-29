@@ -3,7 +3,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { guards, requireUser } from '../../app/policies.js';
-import { ok } from '../../app/http.js';
+import { imageUrl, ok } from '../../app/http.js';
 import { db } from '../../platform/database/client.js';
 import { users } from '../../platform/database/schema/users.js';
 import { savedListings } from '../../platform/database/schema/savedListings.js';
@@ -11,6 +11,8 @@ import { listings } from '../../platform/database/schema/listings.js';
 import { bookings } from '../../platform/database/schema/bookings.js';
 import { NotFoundError } from '../../app/errors.js';
 import { kenyanPhone } from '../vendors/routes.js';
+import { vendorsService } from '../vendors/service.js';
+import { withTransaction } from '../../platform/database/client.js';
 
 const profileColumns = { id: true, email: true, fullName: true, phone: true, role: true, avatarUrl: true, verified: true, createdAt: true } as const;
 const listingParam = z.object({ listingId: z.string().uuid() });
@@ -25,11 +27,18 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
 
   app.patch('/me', {
     preValidation: guards.user,
-    schema: { tags: ['Users'], body: z.object({ fullName: z.string().trim().min(2).max(100).optional(), phone: kenyanPhone.optional(), avatarUrl: z.string().url().max(500).optional() }) },
+    schema: { tags: ['Users'], body: z.object({ fullName: z.string().trim().min(2).max(100).optional(), phone: kenyanPhone.optional(), avatarUrl: imageUrl.optional() }) },
   }, async (request) => {
-    const [user] = await db.update(users).set({ ...request.body, updatedAt: new Date() }).where(eq(users.id, requireUser(request).userId))
-      .returning({ id: users.id, email: users.email, fullName: users.fullName, phone: users.phone, role: users.role, avatarUrl: users.avatarUrl });
-    if (!user) throw new NotFoundError('User');
+    const userId = requireUser(request).userId;
+    const { avatarUrl } = request.body;
+    const user = await withTransaction(async (tx) => {
+      const [row] = await tx.update(users).set({ ...request.body, updatedAt: new Date() }).where(eq(users.id, userId))
+        .returning({ id: users.id, email: users.email, fullName: users.fullName, phone: users.phone, role: users.role, avatarUrl: users.avatarUrl });
+      if (!row) throw new NotFoundError('User');
+      // Vendors have one image: a new profile photo is also their business logo.
+      if (avatarUrl !== undefined && row.role === 'vendor') await vendorsService.syncLogoFromAvatar(userId, avatarUrl, tx);
+      return row;
+    });
     return ok(user);
   });
 
